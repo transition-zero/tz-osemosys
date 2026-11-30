@@ -482,3 +482,111 @@ def test_storage_max_hours(charge_window_hours, max_hours, expected_capacity, ex
     # storage charges its full energy in T1 and discharges it in T2
     assert net_charge[0] == pytest.approx(1.0)  # T1 (charge)
     assert net_charge[1] == pytest.approx(-1.0)  # T2 (discharge)
+
+
+def _two_region_annual_model(balance_year, charge_region="south", discharge_region="south"):
+    """Two-region version of ``_annual_model`` with a battery only in some regions.
+
+    Both regions have solar and demand, with year-2 generation expensive so storage is
+    incentivised to carry energy forward. The battery charges in ``charge_region`` and
+    discharges in ``discharge_region``; the storage is defined in each of those regions.
+    """
+    storage_regions = sorted({charge_region, discharge_region})
+    return Model(
+        id="storage-two-region",
+        time_definition=_two_bracket_time_definition(0.5, years=(2020, 2021)),
+        regions=[Region(id="north"), Region(id="south")],
+        commodities=[
+            Commodity(
+                id="electricity",
+                demand_annual={"*": 100},
+                demand_profile={"*": {"D": 0.5, "N": 0.5}},
+            )
+        ],
+        impacts=[],
+        storage=[
+            Storage(
+                id="bat-storage",
+                capex={r: 0.01 for r in storage_regions},
+                operating_life=10,
+                residual_capacity={r: 0 for r in storage_regions},
+                **(
+                    {"storage_balance_year": {r: True for r in storage_regions}}
+                    if balance_year
+                    else {}
+                ),
+            )
+        ],
+        technologies=[
+            Technology(
+                id="solar-pv",
+                operating_life=10,
+                capex=1,
+                capacity_factor={"*": {"D": 1, "N": 1}},
+                operating_modes=[
+                    OperatingMode(
+                        id="generation",
+                        opex_variable={"*": {2020: 0, 2021: 100}},
+                        output_activity_ratio={"electricity": 1.0},
+                    )
+                ],
+            ),
+            Technology(
+                id="bat-tech",
+                operating_life=10,
+                capex={r: 1 for r in storage_regions},
+                operating_modes=[
+                    OperatingMode(
+                        id="charge",
+                        input_activity_ratio={charge_region: {"electricity": 1.0}},
+                        to_storage={charge_region: {"bat-storage": True}},
+                    ),
+                    OperatingMode(
+                        id="discharge",
+                        output_activity_ratio={discharge_region: {"electricity": 1.0}},
+                        from_storage={discharge_region: {"bat-storage": True}},
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+def test_storage_annual_balance_subset_of_regions():
+    """GH-193: storage in only some regions of a multi-region model builds and solves,
+    and storage_balance_year is still enforced in the region that has storage."""
+    model = _two_region_annual_model(balance_year=True)
+    model.solve(solver_name="highs")
+    assert_storage_invariants(model)
+    net = model.solution.NetCharge.sel(REGION="south", STORAGE="bat-storage")
+    for year in (2020, 2021):
+        assert net.sel(YEAR=year).sum().item() == pytest.approx(0, abs=1e-6)
+
+    # without the flag a full year of energy is carried from 2020 into 2021, so the
+    # constraint above was binding
+    free = _two_region_annual_model(balance_year=False)
+    free.solve(solver_name="highs")
+    free_net = free.solution.NetCharge.sel(REGION="south", STORAGE="bat-storage")
+    assert free_net.sel(YEAR=2020).sum().item() == pytest.approx(100.0, rel=1e-4)
+    assert free_net.sel(YEAR=2021).sum().item() == pytest.approx(-100.0, rel=1e-4)
+
+
+def test_storage_does_not_move_energy_between_regions():
+    """Charging into a storage in one region must not allow discharging it in another.
+
+    The battery can only charge in "north" and only discharge in "south". Each region's
+    storage is separate, so "south" never has stored energy and cannot discharge, and the
+    energy charged in "north" can never come out.
+    """
+    model = _two_region_annual_model(
+        balance_year=False, charge_region="north", discharge_region="south"
+    )
+    model.solve(solver_name="highs")
+    assert_storage_invariants(model)
+    activity = model.solution.TotalAnnualTechnologyActivityByMode.sel(TECHNOLOGY="bat-tech")
+    assert activity.sel(REGION="south", MODE_OF_OPERATION="discharge").sum().item() == (
+        pytest.approx(0, abs=1e-6)
+    )
+    assert activity.sel(REGION="north", MODE_OF_OPERATION="charge").sum().item() == (
+        pytest.approx(0, abs=1e-6)
+    )
