@@ -84,6 +84,7 @@ def _daynight_model(
     storage_life=1,
     tech_life=1,
     model_id="storage-daynight",
+    **model_kwargs,
 ):
     """Solar generates only during the day; night demand must be met from storage.
 
@@ -123,6 +124,7 @@ def _daynight_model(
             ),
             _battery_tech(operating_life=tech_life, capex=1),
         ],
+        **model_kwargs,
     )
 
 
@@ -383,6 +385,22 @@ def test_storage_daynight(behaviour, w_day):
         REGION="single-region", YEAR=2020, STORAGE="bat-storage"
     ).item()
     assert gross == pytest.approx(50.0, rel=1e-4)
+
+
+def test_storage_zero_discount_rate():
+    """Half the cost of 50 units of two-year storage is recovered as salvage."""
+    model = _daynight_model(
+        _two_bracket_time_definition(0.5),
+        {},
+        storage_capex=2,
+        storage_life=2,
+        discount_rate=0.0,
+        cost_of_capital_storage=0.0,
+    )
+    model.solve(solver_name="highs")
+
+    assert model.solution.CapitalInvestmentStorage.item() == pytest.approx(100)
+    assert model.solution.TotalDiscountedStorageCost.item() == pytest.approx(50)
 
 
 @pytest.mark.parametrize(

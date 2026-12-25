@@ -4,6 +4,26 @@ import xarray as xr
 from linopy import LinearExpression, Model
 
 
+def discounting_factors(
+    discount_rate: xr.DataArray, cost_of_capital: xr.DataArray, operating_life: xr.DataArray
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Return the present value of an annuity and the capital recovery factor.
+
+    At zero interest, n annual unit payments are worth n and recovering one unit
+    of capital over n years costs 1/n per year. The two rates can be zero independently.
+    """
+    social_rate = discount_rate.where(discount_rate != 0)
+    financing_rate = cost_of_capital.where(cost_of_capital != 0)
+
+    annuity = (1 - (1 + social_rate) ** -operating_life) * (1 + social_rate) / social_rate
+    recovery = (1 - (1 + financing_rate) ** -1) / (1 - (1 + financing_rate) ** -operating_life)
+
+    return (
+        annuity.where(discount_rate != 0, operating_life),
+        recovery.where(cost_of_capital != 0, 1 / operating_life),
+    )
+
+
 def add_lex_discounting(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpression]):
 
     # discounting
@@ -17,14 +37,8 @@ def add_lex_discounting(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpressio
         1 + max(ds.coords["YEAR"]) - min(ds.coords["YEAR"])
     )
 
-    PVAnnuity = (
-        (1 - (1 + ds["DiscountRate"]) ** (-(ds["OperationalLife"])))
-        * (1 + ds["DiscountRate"])
-        / ds["DiscountRate"]
-    )
-
-    CapitalRecoveryFactor = (1 - (1 + ds["DiscountRateIdv"]) ** (-1)) / (
-        1 - (1 + ds["DiscountRateIdv"]) ** (-(ds["OperationalLife"]))
+    PVAnnuity, CapitalRecoveryFactor = discounting_factors(
+        ds["DiscountRate"], ds["DiscountRateIdv"], ds["OperationalLife"]
     )
 
     # salvage value
