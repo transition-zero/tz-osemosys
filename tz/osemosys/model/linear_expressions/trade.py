@@ -3,6 +3,8 @@ from typing import Dict
 import xarray as xr
 from linopy import LinearExpression, Model
 
+from tz.osemosys.model.linear_expressions.discounting import discounting_factors
+
 
 def add_lex_trade(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpression]):
     # Capacity #
@@ -32,15 +34,8 @@ def add_lex_trade(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpression]):
         1 + max(ds.coords["YEAR"]) - min(ds.coords["YEAR"])
     )
 
-    # PVAnnuity uses social DiscountRate (matching the technology path in discounting.py)
-    PVAnnuityTrade = (
-        (1 - (1 + ds["DiscountRate"]) ** (-(ds["OperationalLifeTrade"])))
-        * (1 + ds["DiscountRate"])
-        / ds["DiscountRate"]
-    )
-
-    CapitalRecoveryFactorTrade = (1 - (1 + ds["DiscountRateTrade"]) ** (-1)) / (
-        1 - (1 + ds["DiscountRateTrade"]) ** (-(ds["OperationalLifeTrade"]))
+    PVAnnuityTrade, CapitalRecoveryFactorTrade = discounting_factors(
+        ds["DiscountRate"], ds["DiscountRateTrade"], ds["OperationalLifeTrade"]
     )
 
     # SV1 uses DiscountRate (social) so the sinking-fund fraction is consistent with the

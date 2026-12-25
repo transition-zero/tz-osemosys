@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from tz.osemosys import Model
@@ -204,12 +205,13 @@ def test_simple_trade_forced_min_activity():
     assert np.round(model._m.objective.value) == 53417.0
 
 
-def test_capital_cost_discounting_no_salvage():
+@pytest.mark.parametrize("trade_rate, expected_cost", [(0.2, 12084.0), (0.0, 11091.0)])
+def test_capital_cost_discounting_no_salvage(trade_rate, expected_cost):
     """Technology and trade capital cost discounting with zero salvage.
 
     operating_life equals the horizon, so both coal-gen and trade capacity are built once
     in 2020 and retire at the horizon end with no salvage. The technology financing rate
-    (DiscountRateIdv 0.15) and route rate (0.2) both differ from the social rate (0.05),
+    (DiscountRateIdv 0.15) and route rate (0.2 or 0) both differ from the social rate (0.05),
     leaving an active CRF*PVAnnuity financing wedge in each capital term, isolating the
     capital-discounting behaviour from any salvage effect.
     """
@@ -228,7 +230,7 @@ def test_capital_cost_discounting_no_salvage():
                 trade_loss={"*": {"*": {"*": 0.1}}},
                 residual_capacity={"R1": {"R2": {"*": 0}}},
                 capacity_additional_max={"R1": {"R2": {"*": 50}}},
-                cost_of_capital={"R1": {"R2": 0.2}},
+                cost_of_capital={"R1": {"R2": trade_rate}},
                 construct_region_pairs=True,
                 capacity_activity_unit_ratio=2,
             )
@@ -263,7 +265,48 @@ def test_capital_cost_discounting_no_salvage():
     assert round(float(nc.sel(YEAR=2020)), 4) == 52.7778
     assert round(float(nc.sel(YEAR=slice(2021, 2024)).sum()), 6) == 0
 
-    assert np.round(model._m.objective.value) == 12084.0
+    assert np.round(model._m.objective.value) == expected_cost
+
+
+@pytest.mark.parametrize(
+    "discount_rate, cost_of_capital, investment, salvage",
+    [
+        (0.0, 0.0, 1000, 500),
+        (0.0, 0.25, 10000 / 9, 5000 / 9),
+        (0.25, 0.0, 900, 400),
+    ],
+)
+def test_zero_discount_rates(discount_rate, cost_of_capital, investment, salvage):
+    """Ten units of capacity are built for one year of a two-year operating life.
+
+    The two payments are worth 2 at 0% and 1 + 1/1.25 = 1.8 at 25%. Investment
+    scales by the ratio of these values at the social and financing rates.
+    """
+    model = Model(
+        id="zero-rates",
+        time_definition=dict(id="years", years=[2030]),
+        regions=[dict(id="R1")],
+        discount_rate=discount_rate,
+        cost_of_capital=cost_of_capital,
+        commodities=[dict(id="electricity", demand_annual=10)],
+        impacts=[],
+        technologies=[
+            dict(
+                id="gen",
+                operating_life=2,
+                capex=100,
+                operating_modes=[
+                    dict(id="generation", opex_variable=1, output_activity_ratio={"electricity": 1})
+                ],
+            )
+        ],
+    )
+
+    model.solve(solver_name="highs")
+
+    assert model.solution.CapitalInvestment.item() == pytest.approx(investment)
+    assert model.solution.DiscountedSalvageValue.item() == pytest.approx(salvage)
+    assert model.objective == pytest.approx(investment - salvage + 10 / (1 + discount_rate) ** 0.5)
 
 
 def test_technology_salvage_value_discounting():

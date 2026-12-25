@@ -3,6 +3,8 @@ from typing import Dict
 import xarray as xr
 from linopy import LinearExpression, Model
 
+from tz.osemosys.model.linear_expressions.discounting import discounting_factors
+
 
 def add_lex_storage(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpression]):
     # Use the social DiscountRate so that discounted storage salvage values land in
@@ -145,15 +147,8 @@ def add_lex_storage(ds: xr.Dataset, m: Model, lex: Dict[str, LinearExpression]):
         ds.coords["YEAR"] - min(ds.coords["YEAR"])
     )
 
-    # PVAnnuity uses social DiscountRate (matching the technology path in discounting.py)
-    PVAnnuityStorage = (
-        (1 - (1 + ds["DiscountRate"]) ** (-(ds["OperationalLifeStorage"])))
-        * (1 + ds["DiscountRate"])
-        / ds["DiscountRate"]
-    )
-
-    CapitalRecoveryFactorStorage = (1 - (1 + ds["DiscountRateStorage"]) ** (-1)) / (
-        1 - (1 + ds["DiscountRateStorage"]) ** (-(ds["OperationalLifeStorage"]))
+    PVAnnuityStorage, CapitalRecoveryFactorStorage = discounting_factors(
+        ds["DiscountRate"], ds["DiscountRateStorage"], ds["OperationalLifeStorage"]
     )
 
     # Financials updated to the same method
